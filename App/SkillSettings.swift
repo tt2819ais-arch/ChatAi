@@ -98,7 +98,7 @@ struct SearchKeySettings: View {
 
     var body: some View {
         Form {
-            Section("Brave Search") {
+            Section {
                 SecureField("API-ключ Brave Search", text: $key)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("Сохранить ключ") {
@@ -121,6 +121,8 @@ struct SearchKeySettings: View {
                     }
                 }
                 if let status { Text(status).font(.footnote) }
+            } header: {
+                Text("Brave Search")
             } footer: {
                 Text("Для моделей без встроенного веб-поиска ChatAi отправляет в Brave до 256 символов текущего запроса. Вложения и история в Brave не отправляются. Ключ хранится в Keychain.")
             }
