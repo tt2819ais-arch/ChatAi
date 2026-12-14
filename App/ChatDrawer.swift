@@ -89,7 +89,7 @@ struct ChatDrawer: View {
         HStack(spacing: 10) {
             OrbitEmblem(size: 29)
             Text("Чаты")
-                .font(.system(.title2, design: .serif).weight(.semibold))
+                .font(.title2.weight(.bold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             Button(action: onClose) {
