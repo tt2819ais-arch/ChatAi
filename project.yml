@@ -1,0 +1,33 @@
+name: ChatAi
+options:
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  ChatCore:
+    path: .
+targets:
+  ChatAi:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: ChatCore
+        product: ChatCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.chatai.app
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: ChatAi
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  ChatAi:
+    build:
+      targets:
+        ChatAi: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+

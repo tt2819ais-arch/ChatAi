@@ -1,0 +1,50 @@
+name: iOS
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test-and-build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          brew install xcodegen
+      - name: Test provider and tool fixtures
+        run: swift test
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Select iPhone simulator
+        id: sim
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project ChatAi.xcodeproj -scheme ChatAi -showdestinations > "$RUNNER_TEMP/destinations.txt"
+          cat "$RUNNER_TEMP/destinations.txt"
+          python3 - "$RUNNER_TEMP/destinations.txt" >> "$GITHUB_OUTPUT" <<'PY'
+          import re, sys
+          matches = []
+          for line in open(sys.argv[1], encoding='utf-8'):
+              if 'platform:iOS Simulator,' not in line or 'error:' in line:
+                  continue
+              result = re.search(r'id:([0-9a-fA-F-]{36}),\s*OS:([\d.]+),\s*name:(iPhone[^}]*)', line)
+              if result:
+                  device, version, name = result.groups()
+                  matches.append((tuple(map(int, version.split('.'))), name, device))
+          if not matches:
+              sys.exit('No eligible iPhone simulator for ChatAi and the active Xcode.')
+          print('udid=' + max(matches)[2])
+          PY
+      - name: Build iOS application for simulator
+        env:
+          SIMULATOR_UDID: ${{ steps.sim.outputs.udid }}
+        run: >-
+          xcodebuild -project ChatAi.xcodeproj -scheme ChatAi
+          -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID"
+          -derivedDataPath "$RUNNER_TEMP/ChatAiDerivedData" CODE_SIGNING_ALLOWED=NO build
+
