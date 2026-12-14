@@ -17,28 +17,25 @@ struct ChatScreen: View {
     @State private var approval: SendApproval?
     @State private var atBottom = true
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showModels = false
+    @State private var openSettingsAfterModels = false
     @FocusState private var editing: Bool
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            header
             transcript
                 .background { OrbitBackground(subdued: !(model.current?.lines.isEmpty ?? true)) }
                 .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { editing = false; showHistory = true } label: { Image(systemName: "clock").frame(minWidth: 44, minHeight: 44) }
-                            .accessibilityLabel("История")
-                    }
-                    ToolbarItem(placement: .principal) { picker }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { model.newChat(); atBottom = true } label: {
-                            Image(systemName: "square.and.pencil").frame(minWidth: 44, minHeight: 44)
-                        }.accessibilityLabel("Новый чат")
-                    }
-                }
         }
+        .background(Orbit.canvas.ignoresSafeArea())
         .tint(Orbit.accent)
+        .sheet(isPresented: $showModels, onDismiss: {
+            if openSettingsAfterModels { openSettingsAfterModels = false; showSettings = true }
+        }) {
+            ModelSheet(model: model) { openSettingsAfterModels = true; showModels = false }
+        }
         .sheet(isPresented: $showHistory) { HistorySheet(model: model) }
         .sheet(isPresented: $showSettings) { SettingsScreen(model: model) }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.plainText, .pdf], allowsMultipleSelection: true) { result in
@@ -47,7 +44,7 @@ struct ChatScreen: View {
         }
         .confirmationDialog("Отправить данные?", isPresented: $confirmSend, titleVisibility: .visible) {
             Button("Отправить") {
-                if approval == model.sendApproval { model.send() }
+                if approval == model.sendApproval { sendAnimated() }
                 else { model.error = "Черновик, получатель или вложения изменились. Проверь их и повтори отправку." }
                 approval = nil
             }
@@ -69,39 +66,66 @@ struct ChatScreen: View {
         return message
     }
 
-    private var picker: some View {
-        Menu {
-            Button("Локальное демо") { model.select(nil); model.thinking = false; model.web = false; model.team = false }
-            ForEach(model.profiles) { profile in
-                Button { model.select(profile.id); model.thinking = false; model.web = false } label: {
-                    if model.selected == profile.id { Label(profile.name, systemImage: "checkmark") }
-                    else { Text(profile.name) }
-                }
-            }
-            Button("Настройки и провайдеры", systemImage: "gearshape") { editing = false; showSettings = true }
-        } label: {
-            VStack(spacing: 2) {
-                Text(model.profile?.name ?? "ChatAi").font(.headline).lineLimit(1)
-                HStack(spacing: 4) {
-                    Text(model.profile?.model ?? "Локальное демо").lineLimit(1)
-                    Image(systemName: "chevron.down").font(.caption2)
-                }.font(.caption).foregroundStyle(Orbit.secondary)
-            }.frame(maxWidth: 170, minHeight: 44)
-        }.accessibilityLabel("Модель: \(model.profile?.name ?? "Локальное демо")")
+    private func sendAnimated() {
+        editing = false
+        atBottom = true
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) { model.send() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 2) {
+            Button {
+                editing = false; showHistory = true
+            } label: {
+                Image(systemName: "line.3.horizontal.decrease").frame(width: 44, height: 44)
+            }.accessibilityLabel("История")
+            Spacer(minLength: 0)
+            Button {
+                editing = false; showModels = true
+            } label: {
+                HStack(spacing: 7) {
+                    VStack(alignment: .center, spacing: 2) {
+                        Text("ChatAi").font(.headline.weight(.semibold)).lineLimit(1)
+                        Text(model.profile?.name ?? "Локальное демо").font(.caption2)
+                            .foregroundStyle(Orbit.secondary).lineLimit(1)
+                    }
+                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                        .foregroundStyle(Orbit.secondary)
+                }.padding(.horizontal, 8).frame(minHeight: 44)
+            }.accessibilityLabel("Выбрать модель, сейчас: \(model.profile?.name ?? "локальное демо")")
+            Spacer(minLength: 0)
+            Button {
+                model.newChat(); atBottom = true
+            } label: {
+                Image(systemName: "square.and.pencil").frame(width: 44, height: 44)
+            }.accessibilityLabel("Новый чат")
+            Button {
+                editing = false; showSettings = true
+            } label: {
+                Image(systemName: "gearshape").frame(width: 44, height: 44)
+            }.accessibilityLabel("Настройки")
+        }
+        .padding(.horizontal, 9).padding(.vertical, 4)
+        .font(.body.weight(.semibold)).foregroundStyle(Orbit.ink).buttonStyle(.plain)
+        .background(Orbit.canvas)
+        .overlay(alignment: .bottom) { Rectangle().fill(Orbit.hairline).frame(height: 1) }
     }
 
     private var transcript: some View {
         ScrollViewReader { scroll in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 24) {
                     if model.current?.lines.isEmpty ?? true { welcome }
-                    ForEach(model.current?.lines ?? []) { message in bubble(message) }
+                    ForEach(model.current?.lines ?? []) { message in
+                        bubble(message)
+                            .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 7)))
+                    }
                     if let stage = model.stage {
                         Label(stage, systemImage: "clock.arrow.circlepath").font(.footnote).foregroundStyle(Orbit.secondary)
                     }
                     Color.clear.frame(height: 2).id("bottom")
                         .onAppear { atBottom = true }.onDisappear { atBottom = false }
-                }.frame(maxWidth: 760).padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity)
+                }.frame(maxWidth: 710).padding(.horizontal, 20).padding(.vertical, 18).frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: model.active) { _, _ in
@@ -126,47 +150,95 @@ struct ChatScreen: View {
     }
 
     private var welcome: some View {
-        VStack(spacing: 16) {
-            if !editing { OrbitEmblem() }
-            Text("Что сделаем?").font(.title2.bold()).foregroundStyle(Orbit.ink)
-            Text(model.profile == nil ? "Демо работает без сети. Для настоящего чата подключи свой API-ключ." : "Спроси что угодно или добавь документ.")
-                .font(.subheadline).foregroundStyle(Orbit.secondary).multilineTextAlignment(.center)
-            if model.profile == nil {
-                Button("Добавить провайдера") { showSettings = true }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+        VStack(alignment: .leading, spacing: 16) {
+            if !editing {
+                OrbitEmblem(size: 75)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 4)
             }
-            ForEach(["Сравни два варианта", "Помоги разобраться с задачей", "Составь пошаговый план"], id: \.self) { suggestion in
-                Button { model.draft = suggestion + ": "; editing = true } label: {
-                    Label(suggestion, systemImage: "sparkle").font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
-                        .background(Orbit.surface, in: RoundedRectangle(cornerRadius: 16))
+            Text("МЕСТО ДЛЯ МЫСЛЕЙ").font(.caption2.monospaced().weight(.semibold))
+                .tracking(2.3).foregroundStyle(Orbit.secondary)
+                .accessibilityHidden(true)
+            Text("С чего начнём?")
+                .font(.system(.largeTitle, design: .serif).weight(.medium))
+                .foregroundStyle(Orbit.ink).accessibilityAddTraits(.isHeader)
+            Text(model.profile == nil ? "Попробуй демо или подключи свою модель." : "Задай вопрос или приложи документ.")
+                .font(.subheadline).foregroundStyle(Orbit.secondary)
+            if model.profile == nil {
+                Button { editing = false; showSettings = true } label: {
+                    Label("Подключить модель", systemImage: "arrow.up.right")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(Orbit.onAccent)
+                        .padding(.horizontal, 17).frame(minHeight: 44)
+                        .background(Orbit.accent, in: Capsule())
                 }.buttonStyle(.plain)
             }
-        }.frame(maxWidth: 480).padding(.vertical, 18).frame(maxWidth: .infinity).padding(.top, 24)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { suggestion("Сравнить", "Сравни эти варианты: "); suggestion("Разобрать", "Помоги разобраться: ") }
+                VStack(alignment: .leading, spacing: 8) { suggestion("Сравнить", "Сравни эти варианты: "); suggestion("Разобрать", "Помоги разобраться: ") }
+            }.padding(.top, 6)
+        }
+        .padding(.horizontal, 9).padding(.vertical, 25)
+        .frame(maxWidth: 540, alignment: .leading).frame(maxWidth: .infinity)
+    }
+
+    private func suggestion(_ label: String, _ input: String) -> some View {
+        Button { model.draft = input; editing = true } label: {
+            HStack(spacing: 7) {
+                Text(label).font(.subheadline.weight(.medium))
+                Image(systemName: "arrow.up.left").font(.caption2).foregroundStyle(Orbit.secondary)
+            }.padding(.horizontal, 14).frame(minHeight: 44)
+                .foregroundStyle(Orbit.ink)
+                .background(Orbit.surface, in: Capsule())
+                .overlay { Capsule().strokeBorder(Orbit.secondary.opacity(0.16), lineWidth: 1) }
+        }.buttonStyle(.plain)
     }
 
     private func bubble(_ line: ChatLine) -> some View {
-        HStack {
-            if line.role == "user" { Spacer(minLength: 20) }
-            VStack(alignment: .leading, spacing: 8) {
-                if let note = line.note {
-                    Text(note).font(.caption).foregroundStyle(Orbit.secondary)
+        let isUser = line.role == "user"
+        let current = model.running && model.current?.lines.last?.id == line.id
+        return HStack(alignment: .top, spacing: 11) {
+            if isUser { Spacer(minLength: 24) }
+            if !isUser {
+                Image(systemName: "asterisk")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Orbit.onAccent)
+                    .frame(width: 27, height: 27)
+                    .background(Orbit.accent, in: Circle())
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                if !isUser {
+                    Text(current ? "Отвечает" : line.note ?? "ChatAi")
+                        .font(.caption.weight(.semibold)).foregroundStyle(Orbit.secondary)
+                        .lineLimit(2)
                 }
-                if line.text.isEmpty {
-                    ProgressView().accessibilityLabel("Ожидание ответа")
-                } else {
-                    Text(verbatim: line.text)
-                        .foregroundStyle(Orbit.ink).textSelection(.enabled)
-                }
-                ForEach(line.links) { link in Link(link.title, destination: link.url).font(.caption) }
-            }.padding(14).background(line.role == "user" ? Orbit.userBubble : Orbit.surface, in: RoundedRectangle(cornerRadius: 18))
-                .contextMenu {
-                    Button("Копировать", systemImage: "doc.on.doc") { UIPasteboard.general.string = line.text }
-                    if line.role == "user" {
-                        Button("Вернуть в черновик", systemImage: "pencil") { model.draft = line.text; editing = true }
+                Group {
+                    if line.text.isEmpty && current {
+                        TypingPulse()
+                            .transition(reduceMotion ? .identity : .opacity)
+                    } else {
+                        Text(verbatim: line.text)
+                            .font(.body)
+                            .foregroundStyle(Orbit.ink).lineSpacing(4)
+                            .textSelection(.enabled)
+                            .transition(reduceMotion ? .identity : .opacity)
                     }
+                }.animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: line.text.isEmpty)
+                if current && !line.text.isEmpty { TypingPulse(compact: true).accessibilityHidden(true) }
+                ForEach(line.links) { link in Link(link.title, destination: link.url).font(.caption) }
+            }
+            .padding(.horizontal, isUser ? 15 : 0).padding(.vertical, isUser ? 11 : 2)
+            .background(isUser ? Orbit.userBubble : Color.clear, in: RoundedRectangle(cornerRadius: 17))
+            .contextMenu {
+                if !line.text.isEmpty {
+                    Button("Копировать", systemImage: "doc.on.doc") { UIPasteboard.general.string = line.text }
                 }
-            if line.role != "user" { Spacer(minLength: 0) }
-        }
+                if isUser {
+                    Button("В черновик", systemImage: "pencil") { model.draft = line.text; editing = true }
+                }
+            }
+            if !isUser { Spacer(minLength: 0) }
+        }.frame(maxWidth: .infinity)
     }
 
     private var composer: some View {
@@ -185,39 +257,108 @@ struct ChatScreen: View {
                     }
                 }
             }
+            TextField("Напиши сообщение…", text: Binding(get: { model.draft }, set: { model.draft = String($0.prefix(24_000)) }), axis: .vertical)
+                .lineLimit(1...5).padding(.horizontal, 14).padding(.top, 12)
+                .focused($editing).foregroundStyle(Orbit.ink)
             HStack(spacing: 4) {
-                Button { showFiles = true } label: { Image(systemName: "paperclip").frame(width: 44, height: 44) }
-                    .accessibilityLabel("Прикрепить файл")
                 Menu {
+                    Button("Прикрепить файл", systemImage: "paperclip") { showFiles = true }
                     Toggle("Глубокое мышление", isOn: $model.thinking).disabled(!(model.profile?.kind.supportsReasoning ?? false))
                     Toggle("Веб-поиск", isOn: $model.web).disabled(!(model.profile?.kind.supportsWebSearch ?? false))
                     Toggle("Два субагента", isOn: $model.team).disabled(model.profile == nil)
                 } label: {
-                    Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
-                }.accessibilityLabel("Инструменты")
-                TextField("Сообщение", text: Binding(get: { model.draft }, set: { model.draft = String($0.prefix(24_000)) }), axis: .vertical)
-                    .lineLimit(1...6).padding(.vertical, 10).focused($editing).foregroundStyle(Orbit.ink)
+                    Image(systemName: "plus").font(.body.weight(.medium)).frame(width: 44, height: 44)
+                        .foregroundStyle(Orbit.ink)
+                }.accessibilityLabel("Вложения и инструменты")
+                Spacer(minLength: 2)
                 Button {
                     if model.running { model.stop() }
                     else if model.profile != nil { approval = model.sendApproval; confirmSend = true }
-                    else { model.send() }
+                    else { sendAnimated() }
                 } label: {
                     Image(systemName: model.running ? "stop.fill" : "arrow.up")
                         .font(.headline).foregroundStyle(Orbit.onAccent)
                         .frame(width: 44, height: 44)
                         .background(Orbit.accent, in: Circle())
+                        .opacity(!model.running && model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.files.isEmpty ? 0.45 : 1)
                 }
                 .disabled(!model.running && model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.files.isEmpty)
                 .accessibilityLabel(model.running ? "Остановить" : "Отправить")
-            }
+            }.padding(.horizontal, 5)
             if model.thinking || model.web || model.team {
                 Text([model.thinking ? "Глубоко" : nil, model.web ? "Веб" : nil, model.team ? "Агенты ×2" : nil].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(Orbit.secondary).padding(.horizontal, 10)
             }
         }
-        .padding(8).background(Orbit.surface, in: RoundedRectangle(cornerRadius: 24))
-        .padding(.horizontal, 10).padding(.bottom, 5)
+        .padding(5).background { OrbitPanel(cornerRadius: 22) }
+        .frame(maxWidth: 710).padding(.horizontal, 14).padding(.bottom, 7)
+        .frame(maxWidth: .infinity)
         .background(Orbit.canvas)
+    }
+}
+
+struct TypingPulse: View {
+    var compact = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion || scenePhase != .active)) { tick in
+            let time = tick.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 4) {
+                ForEach(0..<3) { index in
+                    let phase = time * 6.0 - Double(index) * 0.9
+                    let strength = reduceMotion ? 0.65 : 0.60 + 0.36 * sin(phase)
+                    Circle().fill(Orbit.accent)
+                        .frame(width: compact ? 4 : 6, height: compact ? 4 : 6)
+                        .opacity(strength)
+                        .offset(y: reduceMotion || compact ? 0 : -max(0, sin(phase)) * 3)
+                }
+            }.frame(height: compact ? 9 : 18, alignment: .center)
+        }.accessibilityLabel("ИИ печатает")
+    }
+}
+
+struct ModelSheet: View {
+    let model: ChatState
+    let manage: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button { choose(nil) } label: {
+                        modelRow("Локальное демо", subtitle: "Без сети и ключа", selected: model.selected == nil)
+                    }
+                    ForEach(model.profiles) { profile in
+                        Button { choose(profile.id) } label: {
+                            modelRow(profile.name, subtitle: profile.model.isEmpty ? "Модель не выбрана" : profile.model, selected: profile.id == model.selected)
+                        }
+                    }
+                }
+                Section { Button("Управлять провайдерами", action: manage).frame(minHeight: 44) }
+            }
+            .navigationTitle("Модели").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { dismiss() } } }
+        }
+    }
+
+    private func modelRow(_ title: String, subtitle: String, selected: Bool) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).foregroundStyle(Orbit.ink)
+                Text(subtitle).font(.caption).foregroundStyle(Orbit.secondary).lineLimit(2)
+            }
+            Spacer()
+            if selected { Image(systemName: "checkmark").accessibilityLabel("Выбрана") }
+        }.frame(minHeight: 44)
+    }
+
+    private func choose(_ id: UUID?) {
+        model.select(id); model.thinking = false; model.web = false
+        if id == nil { model.team = false }
+        dismiss()
     }
 }
 
@@ -257,28 +398,47 @@ struct HistorySheet: View {
 struct SettingsScreen: View {
     let model: ChatState
     @Environment(\.dismiss) private var dismiss
-    @State private var edit: ProviderConfig?
     @State private var removal: ProviderConfig?
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Провайдеры") {
-                    ForEach(model.profiles) { profile in
-                        Button { edit = profile } label: {
-                            VStack(alignment: .leading) {
-                                Text(profile.name)
-                                Text(profile.model).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            }.frame(minHeight: 44)
-                        }.swipeActions {
-                            Button("Удалить", role: .destructive) { removal = profile }
+                Section("Подключение") {
+                    NavigationLink {
+                        EditProvider(model: model, config: ProviderConfig(kind: .custom))
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Свой API")
+                                Text("Указать Base URL и ключ").font(.caption).foregroundStyle(Orbit.secondary)
+                            }
+                        } icon: { Image(systemName: "link") }.frame(minHeight: 44)
+                    }.accessibilityIdentifier("settings.custom")
+                    NavigationLink {
+                        List(ProviderKind.allCases.filter { $0 != .custom }) { kind in
+                            NavigationLink(kind.title) { EditProvider(model: model, config: ProviderConfig(kind: kind)) }
+                                .frame(minHeight: 44)
+                        }.navigationTitle("Провайдеры")
+                    } label: {
+                        Label("Готовые провайдеры", systemImage: "square.stack").frame(minHeight: 44)
+                    }
+                }
+                if !model.profiles.isEmpty {
+                    Section("Мои подключения") {
+                        ForEach(model.profiles) { profile in
+                            NavigationLink {
+                                EditProvider(model: model, config: profile)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(profile.name)
+                                    Text(profile.kind == .custom ? profile.baseURL : profile.model)
+                                        .font(.caption).foregroundStyle(Orbit.secondary).lineLimit(2)
+                                }.frame(minHeight: 44)
+                            }.swipeActions {
+                                Button("Удалить", role: .destructive) { removal = profile }
+                            }
                         }
                     }
-                    Menu("Добавить провайдера") {
-                        ForEach(ProviderKind.allCases) { kind in
-                            Button(kind.title) { edit = ProviderConfig(kind: kind) }
-                        }
-                    }.frame(minHeight: 44)
                 }
                 Section("Инструменты") {
                     NavigationLink("Найти плагины") { PluginCatalogScreen() }
@@ -292,7 +452,6 @@ struct SettingsScreen: View {
             }.navigationTitle("Настройки")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
         }
-        .sheet(item: $edit) { config in EditProvider(model: model, config: config) }
         .confirmationDialog("Удалить профиль и API-ключ?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), titleVisibility: .visible) {
             Button("Удалить", role: .destructive) {
                 if let removal {
@@ -316,35 +475,59 @@ struct EditProvider: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section(config.kind.title) {
-                    TextField("Название профиля", text: $config.name)
-                    if config.kind == .custom {
-                        TextField("HTTPS URL", text: $config.baseURL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    } else { Text(config.baseURL).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
-                    SecureField("API-ключ", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    TextField("ID модели", text: $config.model).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    if !models.isEmpty {
-                        Menu("Выбрать доступную модель") { ForEach(Array(models.prefix(120)), id: \.self) { entry in Button(entry) { config.model = entry } } }
-                    }
-                }
+        Form {
+            if config.kind == .custom {
                 Section {
-                    Button(checking ? "Проверяю…" : "Запросить список моделей") { test() }.disabled(checking)
-                    if let status { Text(status).font(.footnote).foregroundStyle(.secondary) }
-                } footer: { Text("Ключ отправляется только на указанный адрес API. Если список моделей недоступен, введи ID вручную.") }
-            }
-            .navigationTitle("Профиль")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Сохранить") {
-                        do { try model.storeProfile(config, key: key); dismiss() }
-                        catch { status = error.localizedDescription }
-                    }.disabled(config.name.trimmingCharacters(in: .whitespaces).isEmpty || config.model.trimmingCharacters(in: .whitespaces).isEmpty)
+                    TextField("https://api.example.com/v1", text: $config.baseURL)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .font(.body.monospaced()).accessibilityLabel("Base URL").accessibilityIdentifier("provider.baseURL")
+                } header: { Text("Base URL") } footer: {
+                    Text("Можно вставить адрес сервера, /v1 или полный адрес /chat/completions. Соединение только по HTTPS.")
                 }
             }
-        }.onDisappear { checkTask?.cancel() }
+            Section("Профиль") {
+                TextField("Название", text: $config.name).accessibilityIdentifier("provider.name")
+                if config.kind != .custom {
+                    Text(config.baseURL).font(.footnote).foregroundStyle(Orbit.secondary).textSelection(.enabled)
+                }
+                SecureField("API-ключ", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityIdentifier("provider.key")
+            }
+            Section {
+                TextField("ID модели", text: $config.model).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !models.isEmpty {
+                    NavigationLink("Выбрать из списка") {
+                        List(Array(Set(models)).sorted().prefix(120), id: \.self) { entry in
+                            Button {
+                                config.model = entry
+                                status = "Выбрана модель: " + entry
+                            } label: {
+                                HStack {
+                                    Text(entry).foregroundStyle(Orbit.ink)
+                                    Spacer()
+                                    if config.model == entry { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }.navigationTitle("Модели")
+                    }.frame(minHeight: 44)
+                }
+                Button(checking ? "Проверяю…" : "Загрузить модели") { test() }
+                    .disabled(checking).frame(minHeight: 44)
+            } header: { Text("Модель") } footer: { Text("Можно загрузить список без ID или ввести его вручную. Модель можно выбрать позже.") }
+            Section {
+                Button("Сохранить профиль") {
+                    do { try model.storeProfile(config, key: key); dismiss() }
+                    catch { status = error.localizedDescription }
+                }.fontWeight(.semibold).frame(minHeight: 44).accessibilityIdentifier("provider.save")
+                if let status { Text(status).font(.footnote).foregroundStyle(Orbit.secondary).accessibilityLabel(status) }
+            } footer: { Text("Профиль можно сохранить без ключа. Для проверки и чата добавь ключ; он хранится в Keychain.") }
+        }
+        .navigationTitle(config.kind == .custom ? "Свой API" : config.kind.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { checkTask?.cancel() }
+        .onChange(of: config.baseURL) { _, _ in
+            models = []; status = nil; checkTask?.cancel()
+        }
     }
 
     private func test() {
@@ -356,7 +539,9 @@ struct EditProvider: View {
             do {
                 let secret = typed.isEmpty ? try APIKeyStore.load(for: current) ?? "" : typed
                 guard !secret.isEmpty else { throw UXError.message("Добавь API-ключ.") }
-                models = try await ProviderClient.models(config: current, apiKey: secret)
+                let found = try await ProviderClient.models(config: current, apiKey: secret)
+                guard !Task.isCancelled else { return }
+                models = found
                 status = models.isEmpty ? "API ответил, но список моделей пуст." : "Доступно моделей: \(models.count)"
             } catch is CancellationError {} catch { status = error.localizedDescription }
         }

@@ -64,22 +64,100 @@ public struct ProviderConfig: Codable, Sendable, Identifiable, Hashable {
         self.model = model.isEmpty ? kind.defaultModel : model
     }
 
-    /// HTTPS only. Preset provider credentials must never follow a changed host.
+    /// All network and Keychain operations resolve the same API prefix. Nothing here
+    /// requires a model ID: users can discover models before saving their first one.
     func checkedURL() throws -> URL {
-        var value = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while value.last == "/" { value.removeLast() }
+        let value = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.utf8.count <= 2048,
-              let parts = URLComponents(string: value),
-              parts.scheme?.lowercased() == "https", let host = parts.host, !host.isEmpty,
-              parts.query == nil, parts.fragment == nil, parts.user == nil, parts.password == nil,
+              value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              value.rangeOfCharacter(from: .controlCharacters) == nil,
+              !value.contains("\\") else { throw ProviderFailure.endpoint }
+
+        if kind != .custom {
+            var exact = value
+            while exact.last == "/" { exact.removeLast() }
+            guard exact == kind.defaultURL, let url = URL(string: exact) else {
+                throw ProviderFailure.endpoint
+            }
+            return url
+        }
+
+        // Accept api.example.com[:port][/prefix] but never silently upgrade a
+        // supplied http:// URL or send credentials over an insecure connection.
+        let candidate = value.contains("://") ? value : "https://" + value
+        guard var parts = URLComponents(string: candidate),
+              parts.scheme?.lowercased() == "https",
+              let host = parts.host?.lowercased(), !host.isEmpty,
+              parts.query == nil, parts.fragment == nil,
+              parts.user == nil, parts.password == nil,
+              !parts.path.contains("\\"),
+              parts.path.rangeOfCharacter(from: .controlCharacters) == nil,
               !parts.path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }),
-              kind == .custom || value == kind.defaultURL,
-              let url = parts.url else { throw ProviderFailure.endpoint }
+              !parts.percentEncodedPath.lowercased().contains("%2f"),
+              let authority = candidate.dropFirst(8).split(separator: "/", omittingEmptySubsequences: false).first,
+              !authority.isEmpty, !authority.hasSuffix(":"), !authority.contains("%"),
+              parts.port.map({ (1...65535).contains($0) }) ?? true else {
+            throw ProviderFailure.endpoint
+        }
+
+        guard host != "localhost", !host.hasSuffix(".localhost"), !host.hasSuffix(".local"),
+              !host.hasPrefix("127."), host != "0.0.0.0", host != "::1", host != "[::1]" else {
+            throw ProviderFailure.localEndpoint
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, labels.allSatisfy({ label in
+            !label.isEmpty && label.utf8.count <= 63 && label.first != "-" && label.last != "-"
+                && label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
+        }), host.utf8.count <= 253 else { throw ProviderFailure.endpoint }
+
+        // Preserve case-sensitive tenant and API prefixes such as /Org/openai/v1.
+        var path = parts.percentEncodedPath
+        while path.last == "/" { path.removeLast() }
+        for suffix in ["/chat/completions", "/models"] where path.hasSuffix(suffix) {
+            path.removeLast(suffix.count)
+            break
+        }
+        guard !path.hasSuffix("/"), !path.contains("//"),
+              !path.hasSuffix("/models"), !path.hasSuffix("/chat/completions") else {
+            throw ProviderFailure.endpoint
+        }
+        parts.scheme = "https"
+        parts.host = host
+        parts.percentEncodedPath = path.isEmpty ? "/v1" : path
+        guard let url = parts.url, url.scheme == "https", url.host != nil, url.port == parts.port else { throw ProviderFailure.endpoint }
         return url
     }
 
     var keyAccount: String {
         get throws { try kind.rawValue + "|" + checkedURL().absoluteString }
+    }
+
+    /// Profiles saved before endpoint normalization used the exact pasted URL.
+    /// Only equivalent spellings of this particular profile's API prefix qualify.
+    var keyAccounts: [String] {
+        get throws {
+            let canonical = try checkedURL()
+            let main = kind.rawValue + "|" + canonical.absoluteString
+            guard kind == .custom else { return [main] }
+            var result = [main]
+            var raw = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            while raw.last == "/" { raw.removeLast() }
+            var aliases = [raw, canonical.absoluteString + "/chat/completions", canonical.absoluteString + "/models"]
+            if canonical.path == "/v1" {
+                let host = String(canonical.absoluteString.dropLast(3))
+                aliases += [host, host + "/chat/completions", host + "/models"]
+            }
+            for candidate in aliases {
+                guard let prior = URLComponents(string: candidate), prior.scheme?.lowercased() == "https",
+                      let url = prior.url else { continue }
+                var copy = self
+                copy.baseURL = url.absoluteString
+                guard (try? copy.checkedURL().absoluteString) == canonical.absoluteString else { continue }
+                let alias = kind.rawValue + "|" + url.absoluteString
+                if !result.contains(alias) { result.append(alias) }
+            }
+            return result
+        }
     }
 }
 
@@ -102,13 +180,14 @@ public struct ChatTurn: Codable, Sendable, Equatable {
 }
 
 public enum ProviderFailure: LocalizedError, Sendable, Equatable {
-    case endpoint, missingKey, invalidModel, unsupported, fileLimit, badResponse, interrupted
+    case endpoint, localEndpoint, missingKey, invalidModel, unsupported, fileLimit, badResponse, interrupted
     case refused, exceeded, keychain, noModels
     case http(Int, retrySeconds: Int?)
 
     public var errorDescription: String? {
         switch self {
-        case .endpoint: "Проверь адрес API. Нужен HTTPS без параметров, логина и пароля."
+        case .endpoint: "Укажи домен или HTTPS-адрес API без пробелов, параметров, логина и пароля."
+        case .localEndpoint: "Локальные адреса не поддерживаются. Укажи доступный с iPhone HTTPS-домен провайдера."
         case .missingKey: "Добавь действующий ключ API в настройках провайдера."
         case .invalidModel: "Выбери модель или введи её идентификатор."
         case .unsupported: "Профиль не поддерживает этот режим или тип вложения."
@@ -165,16 +244,19 @@ public enum APIKeyStore {
 
     public static func load(for config: ProviderConfig) throws -> String? {
         #if canImport(Security)
-        var query = profile(config)
-        query[kSecAttrAccount as String] = try config.keyAccount
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var value: CFTypeRef?
-        let result = SecItemCopyMatching(query as CFDictionary, &value)
-        if result == errSecItemNotFound { return nil }
-        guard result == errSecSuccess, let data = value as? Data,
-              let key = String(data: data, encoding: .utf8) else { throw ProviderFailure.keychain }
-        return key
+        for account in try config.keyAccounts {
+            var query = profile(config)
+            query[kSecAttrAccount as String] = account
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var value: CFTypeRef?
+            let result = SecItemCopyMatching(query as CFDictionary, &value)
+            if result == errSecItemNotFound { continue }
+            guard result == errSecSuccess, let data = value as? Data,
+                  let key = String(data: data, encoding: .utf8) else { throw ProviderFailure.keychain }
+            return key
+        }
+        return nil
         #else
         throw ProviderFailure.keychain
         #endif
@@ -183,10 +265,12 @@ public enum APIKeyStore {
     /// Delete only this binding, preserving a newly saved key when editing the endpoint.
     public static func delete(for config: ProviderConfig) throws {
         #if canImport(Security)
-        var query = profile(config)
-        query[kSecAttrAccount as String] = try config.keyAccount
-        let result = SecItemDelete(query as CFDictionary)
-        guard result == errSecSuccess || result == errSecItemNotFound else { throw ProviderFailure.keychain }
+        for account in try config.keyAccounts {
+            var query = profile(config)
+            query[kSecAttrAccount as String] = account
+            let result = SecItemDelete(query as CFDictionary)
+            guard result == errSecSuccess || result == errSecItemNotFound else { throw ProviderFailure.keychain }
+        }
         #else
         throw ProviderFailure.keychain
         #endif
@@ -220,6 +304,11 @@ public enum ProviderClient {
         guard !key.isEmpty, key.utf8.count <= 4096,
               key.utf8.allSatisfy({ (33...126).contains($0) }) else { throw ProviderFailure.missingKey }
         return key
+    }
+
+    /// Preview, Save, model discovery and chat use this same normalization.
+    public static func normalizedBaseURL(for config: ProviderConfig) throws -> String {
+        try config.checkedURL().absoluteString
     }
 
     public static func validate(config: ProviderConfig) throws {
@@ -259,11 +348,17 @@ public enum ProviderClient {
         }
     }
 
-    /// Read-only catalog lookup. A custom endpoint may support chat but no models list.
-    public static func models(config: ProviderConfig, apiKey: String) async throws -> [String] {
+    static func modelsRequest(config: ProviderConfig, apiKey: String) throws -> URLRequest {
         let endpoint = try config.checkedURL().appendingPathComponent("models")
         var request = try authenticated(endpoint, kind: config.kind, key: apiKey)
+        request.httpMethod = "GET"
         request.timeoutInterval = 20
+        return request
+    }
+
+    /// A read-only catalog lookup needs a valid endpoint and key, not a model ID.
+    public static func models(config: ProviderConfig, apiKey: String) async throws -> [String] {
+        let request = try modelsRequest(config: config, apiKey: apiKey)
         #if canImport(FoundationNetworking)
         let (data, response) = try await session.data(for: request)
         try check(response)

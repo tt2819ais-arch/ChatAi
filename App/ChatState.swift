@@ -136,24 +136,22 @@ final class ChatState {
         save()
     }
 
-    private func endpointKey(_ value: String) -> String {
-        var clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        while clean.last == "/" { clean.removeLast() }
-        return clean
-    }
-
-    func storeProfile(_ next: ProviderConfig, key: String) throws {
-        try ProviderClient.validate(config: next)
-        if selected == next.id { stop() }
+    func storeProfile(_ proposal: ProviderConfig, key: String) throws {
+        var next = proposal
+        next.baseURL = try ProviderClient.normalizedBaseURL(for: proposal)
+        next.name = next.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if next.name.isEmpty { next.name = next.kind.title }
+        next.model = next.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !next.model.isEmpty { try ProviderClient.validate(config: next) }
         let previous = profiles.first { $0.id == next.id }
         let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URLComponents(string: next.baseURL), url.scheme == "https", url.host != nil,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
-            throw UXError.message("Нужен HTTPS-адрес API без пароля, query и фрагмента.")
+        if !clean.isEmpty {
+            try APIKeyStore.save(clean, for: next)
         }
-        if !clean.isEmpty { try APIKeyStore.save(clean, for: next) }
-        else if try APIKeyStore.load(for: next) == nil { throw UXError.message("Добавь API-ключ для этого адреса.") }
-        if let previous, endpointKey(previous.baseURL) != endpointKey(next.baseURL) { try? APIKeyStore.delete(for: previous) }
+        if let previous, (try? ProviderClient.normalizedBaseURL(for: previous)) != next.baseURL {
+            try? APIKeyStore.delete(for: previous)
+        }
+        stop()
         profiles.removeAll { $0.id == next.id }
         profiles.append(next); selected = next.id; save()
     }
@@ -208,6 +206,8 @@ final class ChatState {
         let secret: String
         do {
             if let config {
+                guard !config.model.isEmpty else { throw UXError.message("Выбери или введи ID модели в настройках этого профиля.") }
+                try ProviderClient.validate(config: config)
                 guard let key = try APIKeyStore.load(for: config) else { throw UXError.message("У выбранного профиля нет API-ключа.") }
                 secret = key
             } else { secret = "" }

@@ -81,6 +81,73 @@ final class ProvidersTests: XCTestCase {
         XCTAssertThrowsError(try ProviderClient.validate(config: ProviderConfig(kind: .gemini, model: "unsafe/name")))
     }
 
+    func testPastedCustomEndpointsNormalizeToStableRoutes() throws {
+        let samples: [(String, String)] = [
+            ("  \nHTTPS://API.Example.COM/\t", "https://api.example.com/v1"),
+            ("api.example.com", "https://api.example.com/v1"),
+            ("api.example.com:8443/api/v1/", "https://api.example.com:8443/api/v1"),
+            ("https://api.example.com/v1", "https://api.example.com/v1"),
+            ("https://api.example.com/v1/chat/completions/", "https://api.example.com/v1"),
+            ("https://api.example.com/models", "https://api.example.com/v1"),
+            ("https://api.example.com/Org/openai/v1/models/", "https://api.example.com/Org/openai/v1"),
+            ("api.example.com/Org/api/v1/chat/completions", "https://api.example.com/Org/api/v1"),
+            ("api.example.com/gateway", "https://api.example.com/gateway"),
+            ("api.example.com/models-v2", "https://api.example.com/models-v2")
+        ]
+        for (raw, expected) in samples {
+            var config = ProviderConfig(kind: .custom, baseURL: raw)
+            XCTAssertEqual(try ProviderClient.normalizedBaseURL(for: config), expected, raw)
+            let lookup = try ProviderClient.modelsRequest(config: config, apiKey: "fixture-only")
+            XCTAssertEqual(lookup.url?.absoluteString, expected + "/models", raw)
+            XCTAssertEqual(lookup.httpMethod, "GET")
+            XCTAssertNil(lookup.httpBody)
+            XCTAssertThrowsError(try ProviderClient.validate(config: config)) {
+                XCTAssertEqual($0 as? ProviderFailure, .invalidModel)
+            }
+            config.model = "organization/real-model-id"
+            let request = try ProviderClient.makeRequest(config: config, apiKey: "fixture-only",
+                messages: [ChatTurn(role: "user", content: "Test")], reasoning: false, webSearch: false)
+            XCTAssertEqual(request.url?.absoluteString, expected + "/chat/completions", raw)
+            config.baseURL = expected
+            XCTAssertEqual(try ProviderClient.normalizedBaseURL(for: config), expected)
+        }
+    }
+
+    func testCustomURLValidationRejectsInvalidAddressesBeforeSending() throws {
+        let bad = [
+            "", "  ", "not a url", "api", "file:///tmp", "http://api.example.org/v1",
+            "https://localhost:8080/v1", "https://127.0.0.1:1234", "https://[::1]",
+            "https://api.example.org:0", "https://api.example.org:66000/v1",
+            "https://api.example.org:abc/v1", "https://api.example.org:/v1",
+            "https://user:pass@api.example.org", "https://api.example.org/v1?key=wrong",
+            "https://api.example.org/v1#x", "api.example.org/%2e%2e/other", "api.example.org/a%2fb",
+            "https://bad..example.org", "api.example.org/a//b", "api.example.org\\bad"
+        ]
+        for value in bad {
+            let config = ProviderConfig(kind: .custom, baseURL: value, model: "test")
+            XCTAssertThrowsError(try ProviderClient.normalizedBaseURL(for: config), value)
+            XCTAssertThrowsError(try ProviderClient.modelsRequest(config: config, apiKey: "fixture-only"), value)
+        }
+        for kind in ProviderKind.allCases where kind != .custom {
+            let config = ProviderConfig(kind: kind, baseURL: "https://api.example.org/v1")
+            XCTAssertThrowsError(try ProviderClient.normalizedBaseURL(for: config))
+        }
+    }
+
+    func testLegacyKeyLookupCannotCrossOriginsOrTenantPrefixes() throws {
+        var config = ProviderConfig(kind: .custom, baseURL: "https://api.example.org/v1/chat/completions")
+        let original = try config.keyAccount
+        XCTAssertEqual(original, "custom|https://api.example.org/v1")
+        XCTAssertTrue(try config.keyAccounts.contains("custom|https://api.example.org/v1/chat/completions"))
+        config.baseURL = "api.example.org/v1/"
+        XCTAssertEqual(original, try config.keyAccount)
+        XCTAssertTrue(try config.keyAccounts.contains("custom|https://api.example.org"))
+        for other in ["new.example.org/v1", "api.example.org:8443/v1", "api.example.org/Other/v1"] {
+            config.baseURL = other
+            XCTAssertFalse(try config.keyAccounts.contains(original))
+        }
+    }
+
     func testImageRoutingAndLimits() throws {
         let image = ChatImage(data: Data([1, 2, 3]), mimeType: "image/png")
         for kind in [ProviderKind.openAI, .gemini, .anthropic, .kimi] {
