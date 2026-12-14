@@ -39,7 +39,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = 'com.chatai.app'
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$APP/Info.plist")" = 'iPhoneOS'
           EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
-          xcrun lipo -verify_arch arm64 "$APP/$EXECUTABLE"
+          xcrun lipo "$APP/$EXECUTABLE" -verify_arch arm64
           mkdir -p "$RUNNER_TEMP/ChatAiPackage/Payload" dist
           ditto "$APP" "$RUNNER_TEMP/ChatAiPackage/Payload/ChatAi.app"
           ditto -c -k --keepParent "$RUNNER_TEMP/ChatAiPackage/Payload" "$PWD/dist/ChatAi-unsigned.ipa"
