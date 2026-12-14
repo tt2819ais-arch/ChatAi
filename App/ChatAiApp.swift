@@ -11,6 +11,9 @@ struct ChatAiApp: App {
 struct ChatScreen: View {
     @State private var model = ChatState()
     @State private var showHistory = false
+    @GestureState private var openingDistance: CGFloat = 0
+    @GestureState private var closingDistance: CGFloat = 0
+    @AccessibilityFocusState private var historyControlFocused: Bool
     @State private var showSettings = false
     @State private var showFiles = false
     @State private var confirmSend = false
@@ -23,20 +26,52 @@ struct ChatScreen: View {
     @FocusState private var editing: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            transcript
-                .background { OrbitBackground(subdued: !(model.current?.lines.isEmpty ?? true)) }
-                .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+        GeometryReader { geometry in
+            let width = min(332, max(210, geometry.size.width - 48))
+            let displacement = showHistory
+                ? max(-width, min(0, closingDistance))
+                : -width + min(width, openingDistance)
+            ZStack(alignment: .leading) {
+                VStack(spacing: 0) {
+                    header
+                    transcript
+                        .background { OrbitBackground(subdued: !(model.current?.lines.isEmpty ?? true)) }
+                        .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+                }
+                .background(Orbit.canvas.ignoresSafeArea())
+                .accessibilityHidden(showHistory)
+                .allowsHitTesting(!showHistory)
+
+                if showHistory || openingDistance > 0 {
+                    Color.black.opacity(0.30 * Double(1 + displacement / width))
+                        .ignoresSafeArea().accessibilityHidden(true)
+                        .allowsHitTesting(showHistory)
+                        .onTapGesture { setHistory(false) }
+                        .transition(.opacity)
+                    ChatDrawer(model: model, onClose: { setHistory(false) }, onSettings: {
+                        setHistory(false, restoreFocus: false)
+                        showSettings = true
+                    })
+                    .frame(width: width)
+                    .contentShape(Rectangle())
+                    .offset(x: reduceMotion ? 0 : displacement)
+                    .opacity(reduceMotion && !showHistory ? 0 : 1)
+                    .allowsHitTesting(showHistory)
+                    .accessibilityHidden(!showHistory)
+                    .accessibilityAction(.escape) { setHistory(false) }
+                    .simultaneousGesture(drawerCloseGesture)
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading))
+                }
+            }
+            .coordinateSpace(name: "ChatScreenEdge")
+            .simultaneousGesture(drawerOpenGesture)
         }
-        .background(Orbit.canvas.ignoresSafeArea())
         .tint(Orbit.accent)
         .sheet(isPresented: $showModels, onDismiss: {
             if openSettingsAfterModels { openSettingsAfterModels = false; showSettings = true }
         }) {
             ModelSheet(model: model) { openSettingsAfterModels = true; showModels = false }
         }
-        .sheet(isPresented: $showHistory) { HistorySheet(model: model) }
         .sheet(isPresented: $showSettings) { SettingsScreen(model: model) }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.plainText, .pdf], allowsMultipleSelection: true) { result in
             switch result { case .success(let urls): model.appendFiles(urls)
@@ -66,6 +101,58 @@ struct ChatScreen: View {
         return message
     }
 
+    private var historyGestureBlocked: Bool {
+        showModels || showSettings || showFiles || confirmSend || model.error != nil
+    }
+
+    private var drawerOpenGesture: some Gesture {
+        DragGesture(minimumDistance: 18, coordinateSpace: .named("ChatScreenEdge"))
+            .updating($openingDistance) { drag, distance, _ in
+                guard !showHistory, !historyGestureBlocked, !reduceMotion,
+                      DrawerGesturePolicy.canOpen(from: Double(drag.startLocation.x),
+                                                 dx: Double(drag.translation.width),
+                                                 dy: Double(drag.translation.height)) else { return }
+                distance = drag.translation.width
+            }
+            .onEnded { drag in
+                guard !showHistory, !historyGestureBlocked,
+                      DrawerGesturePolicy.shouldOpen(from: Double(drag.startLocation.x),
+                          dx: Double(drag.translation.width), dy: Double(drag.translation.height),
+                          predictedX: Double(drag.predictedEndTranslation.width)) else { return }
+                setHistory(true)
+            }
+    }
+
+    private var drawerCloseGesture: some Gesture {
+        DragGesture(minimumDistance: 18)
+            .updating($closingDistance) { drag, distance, _ in
+                guard showHistory, !reduceMotion,
+                      DrawerGesturePolicy.isClosing(dx: Double(drag.translation.width),
+                                                    dy: Double(drag.translation.height)) else { return }
+                distance = drag.translation.width
+            }
+            .onEnded { drag in
+                guard DrawerGesturePolicy.shouldClose(dx: Double(drag.translation.width),
+                                                      dy: Double(drag.translation.height),
+                                                      predictedX: Double(drag.predictedEndTranslation.width)) else { return }
+                setHistory(false)
+            }
+    }
+
+    private func setHistory(_ open: Bool, restoreFocus: Bool = true) {
+        guard showHistory != open else { return }
+        if open {
+            editing = false
+            historyControlFocused = false
+        }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.13) : .easeOut(duration: 0.23)) {
+            showHistory = open
+        }
+        if !open && restoreFocus && UIAccessibility.isVoiceOverRunning {
+            historyControlFocused = true
+        }
+    }
+
     private func sendAnimated() {
         editing = false
         atBottom = true
@@ -75,10 +162,10 @@ struct ChatScreen: View {
     private var header: some View {
         HStack(spacing: 2) {
             Button {
-                editing = false; showHistory = true
+                setHistory(true)
             } label: {
                 Image(systemName: "line.3.horizontal.decrease").frame(width: 44, height: 44)
-            }.accessibilityLabel("История")
+            }.accessibilityLabel("История чатов").accessibilityIdentifier("chat.history").accessibilityFocused($historyControlFocused)
             Spacer(minLength: 0)
             Button {
                 editing = false; showModels = true
@@ -359,39 +446,6 @@ struct ModelSheet: View {
         model.select(id); model.thinking = false; model.web = false
         if id == nil { model.team = false }
         dismiss()
-    }
-}
-
-struct HistorySheet: View {
-    let model: ChatState
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    @State private var removing: UUID?
-
-    var body: some View {
-        NavigationStack {
-            List {
-                ForEach(model.chats.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.lines.contains { $0.text.localizedCaseInsensitiveContains(query) } }) { chat in
-                    Button { model.open(chat.id); dismiss() } label: {
-                        HStack {
-                            Text(chat.title).lineLimit(2)
-                            if model.active == chat.id { Spacer(); Image(systemName: "checkmark") }
-                        }.frame(minHeight: 44)
-                    }.swipeActions {
-                        Button("Удалить", role: .destructive) { removing = chat.id }
-                    }
-                }
-            }.searchable(text: $query, prompt: "Поиск по чатам")
-                .navigationTitle("История")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } }
-                    ToolbarItem(placement: .primaryAction) { Button("Новый чат") { model.newChat(); dismiss() } }
-                }
-        }
-        .confirmationDialog("Удалить этот чат?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            Button("Удалить", role: .destructive) { if let removing { model.deleteChat(removing) }; removing = nil }
-            Button("Отмена", role: .cancel) { removing = nil }
-        }
     }
 }
 
